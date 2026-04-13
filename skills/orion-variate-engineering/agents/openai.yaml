@@ -1,0 +1,4 @@
+interface:
+  display_name: "Orion Variate Engineering"
+  short_description: "Use orion-variate for variables and envs"
+  default_prompt: "Use $orion-variate-engineering to model variables and environment interpolation with orion-variate."

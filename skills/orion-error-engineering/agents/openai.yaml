@@ -1,0 +1,4 @@
+interface:
+  display_name: "Orion Error Engineering"
+  short_description: "Use orion-error correctly in Rust services"
+  default_prompt: "Use $orion-error-engineering to define structured Rust errors and conversions with orion-error."

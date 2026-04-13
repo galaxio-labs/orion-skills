@@ -1,0 +1,4 @@
+interface:
+  display_name: "Orion Skills"
+  short_description: "Route Orion crate tasks to focused skills"
+  default_prompt: "Use $orion-skills to work with Orion crates and choose the right nested skill."
