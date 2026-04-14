@@ -55,18 +55,19 @@ fn validate(id: &str) -> Result<(), AppError> {
 ## Converting Foreign Errors
 
 ```rust
-use orion_error::{ErrorOwe, StructError, UvsReason};
+use orion_error::{ErrorOweSource, StructError, UvsReason};
 
 fn load_config() -> Result<String, StructError<UvsReason>> {
-    std::fs::read_to_string("config.toml").owe_conf()
+    std::fs::read_to_string("config.toml").owe_conf_source()
 }
 
 fn call_remote() -> Result<String, StructError<UvsReason>> {
-    http_call().owe_net()
+    http_call().owe_net_source()
 }
 ```
 
-`.owe_*()` preserves the original display string as `detail`.
+Prefer `.owe_*_source()` for normal Rust error types so the real source chain is preserved.
+Legacy `.owe_*()` only copies the display string into `detail`.
 
 ## Converting Between Layers
 
@@ -96,6 +97,17 @@ fn service_call(id: &str) -> Result<Entity, StructError<ServiceReason>> {
 ```
 
 Use `.err_conv()` only when the target reason implements `From<source reason>`.
+
+If the upper layer wants a brand-new reason boundary instead of a reason-type mapping:
+
+```rust
+use orion_error::{ErrorWrap, StructError, UvsReason};
+
+fn service_call(id: &str) -> Result<Entity, StructError<ServiceReason>> {
+    repo_get(id)
+        .err_wrap(ServiceReason::Uvs(UvsReason::external_error()))
+}
+```
 
 ## Logging Scope
 
