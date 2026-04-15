@@ -1,6 +1,6 @@
 ---
 name: orion-variate-engineering
-description: Use when working with the Rust crate orion-variate: variable/value modeling, ValueType parsing and serialization, case-insensitive ValueDict/OriginDict usage, environment placeholder expansion with EnvEvaluable/EnvChecker, VarDefinition/VarCollection mutability, CwdGuard project directory helpers, and source-accurate API migration from older names.
+description: "Use when working with the Rust crate orion-variate: variable/value modeling, ValueType parsing and serialization, case-insensitive ValueDict/OriginDict usage, environment placeholder expansion with EnvEvaluable/EnvChecker, VarDefinition/VarCollection mutability, CwdGuard project directory helpers, and source-accurate API migration from older names."
 ---
 
 # Orion Variate Engineering

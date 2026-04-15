@@ -1,6 +1,6 @@
 ---
 name: orion-error-engineering
-description: Use when working with the Rust crate orion-error: adopting it in services, defining DomainReason error enums, choosing UvsReason categories, adding StructError context, using ErrorOweSource/ErrorConv/ErrorWrap correctly, integrating log/tracing/serde features, fixing stale orion-error API examples, or reviewing orion-error code and tests.
+description: "Use when working with the Rust crate orion-error: adopting it in services, defining DomainReason error enums, choosing UvsReason categories, adding StructError context, using ErrorOweSource/ErrorConv/ErrorWrap correctly, integrating log/tracing/serde features, fixing stale orion-error API examples, or reviewing orion-error code and tests."
 ---
 
 # Orion Error Engineering
