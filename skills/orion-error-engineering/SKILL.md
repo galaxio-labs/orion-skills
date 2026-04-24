@@ -1,85 +1,122 @@
 ---
 name: orion-error-engineering
-description: "Use when working with the Rust crate orion-error: adopting it in services, defining DomainReason error enums, choosing UvsReason categories, adding StructError context, using ErrorOweSource/ErrorConv/ErrorWrap correctly, integrating log/tracing/serde features, fixing stale orion-error API examples, or reviewing orion-error code and tests."
+description: "Use when working with the Rust crate orion-error: adopting it in services, defining OrionError enums, choosing UvsReason categories, adding StructError context, using IntoAs/ErrorWrapAs/ErrorConv correctly, integrating report/snapshot/bridge APIs, or fixing stale 0.6-era orion-error examples."
 ---
 
 # Orion Error Engineering
 
-Use this skill for efficient, source-accurate work with the `orion-error` Rust crate.
+Use this skill for source-accurate work with the `orion-error` Rust crate.
 
 ## First Checks
 
 1. Locate the crate root. In this workspace it is usually `orion-error/`.
-2. Treat `src/` and compiling examples/tests as source of truth. Some docs have stale APIs.
-3. Prefer `use orion_error::prelude::*;` for app code unless the file already imports names explicitly.
-4. Verify with `cargo test --all-features -- --test-threads=1` from the crate root when behavior changes.
+2. Treat `src/`, `tests/`, and compiling examples as source of truth.
+3. For `0.7.x`, prefer `orion_error::prelude::*` plus small layered imports.
+4. When behavior changes, verify with `cargo test --all-features -- --test-threads=1` from the crate root.
 
 ## Current API Facts
 
-- Package version observed: `0.6.1`, Rust 2021.
-- Main type: `StructError<R>` where `R: DomainReason`.
-- `DomainReason` is implemented automatically for suitable reason types; normally define an enum with `thiserror::Error`, `PartialEq`, `Clone`, and `From<UvsReason>`.
-- `ErrorCode` defaults to `500`; implement it explicitly for service-facing enums.
-- `UvsReason::*_error()` constructors take no message argument. Put original messages in `StructError::with_detail(...)`, builder `.detail(...)`, `.owe_*_source()`, or `.with_source(...)`.
-- Use `OperationContext`/`WithContext` plus `ContextRecord::record` for structured key/value context. Avoid new code using deprecated `ctx.with(...)` and `ctx.with_path(...)`.
-- Use `op_context!("target")` when automatic call-site `module_path!()` is useful for logging.
-- `OperationContext::want("...")` means the outermost goal for this call. Chained `.want("...")` on an error appends an inner path segment.
-- Recommended readers are `target_main()` for the outer goal and `target_path()` for the full path. `target()` is only a compatibility alias.
-- Real source preservation is supported through `with_source(...)`, `owe_source(...)`, `owe_*_source()`, `wrap(...)`, and `err_wrap(...)`.
-- For observability, prefer `source_frames()` over compatibility summaries like `source_chain()` / `source_message`.
+- Package line is `0.7.x`, Rust 2021.
+- Main runtime carrier: `StructError<R>`.
+- New domain reason enums should usually derive `OrionError` instead of manually assembling `Display`, `ErrorCode`, `ErrorIdentityProvider`, and `DomainReason`.
+- Stable external identity is `ErrorIdentity.code`, not the legacy numeric `ErrorCode`.
+- Public protocol naming is now `Exposure*`, not `ErrorPolicy*`.
+- `StructError<R>` no longer directly implements `std::error::Error`.
+- Standard-error ecosystem boundaries go through explicit bridge APIs such as `as_std()`, `into_std()`, `into_boxed_std()`, and `into_dyn_std()`.
+- Prefer layered imports when the module benefits from explicit boundaries:
+  - `runtime::*`
+  - `conversion::*`
+  - `report::*`
+  - `snapshot::*`
+  - `bridge::*`
+  - `reason::*`
+  - `testcase::*`
+- `compat_prelude::*` and `compat_traits::*` only exist for legacy `owe(...)` / `err_wrap(...)` maintenance.
 
-## Common Workflow
+## Recommended 0.7 Workflow
 
-1. Define a domain enum with a `Uvs(UvsReason)` variant and custom variants for meaningful business cases.
-2. Implement `ErrorCode` so custom variants get stable service codes and `Uvs` delegates to `uvs.error_code()`.
-3. Use `StructError::builder(reason).detail(...).context_ref(&ctx).finish()` for locally created errors with rich detail.
-4. When converting a normal `Result<T, E>`, prefer `.owe_*_source()?` if `E: std::error::Error`; use legacy `.owe_*()?` only for `Display`-only values.
-5. Use `.err_conv()?` to convert `Result<T, StructError<R1>>` into `Result<T, StructError<R2>>` when `R2: From<R1>`.
-6. Use `.err_wrap(reason)?` when the upper layer wants a new reason boundary but still needs the lower `StructError` preserved as `source`.
-7. Add `.want("operation").with(&ctx)` at layer boundaries to preserve the outer goal plus the full inner path and request identifiers.
-8. At service boundaries, inspect `error_code()`, `category_name()`, `is_retryable()`, and `is_high_severity()` when the reason is `UvsReason` or delegates to it.
+1. Define a domain enum with `#[derive(OrionError)]`.
+2. Give business variants stable `#[orion_error(identity = "...")]` identities.
+3. Keep a transparent `Uvs(UvsReason)` variant for shared infrastructure categories.
+4. Use `OperationContext::doing(...)` plus `record_field(...)` / `record_meta(...)` for structured context.
+5. For a normal `Result<T, E>` entering the structured system the first time, prefer `into_as(reason, detail)`.
+6. For an upstream `Result<T, StructError<R1>>` that only changes reason type, use `err_conv()`.
+7. For an upstream `Result<T, StructError<R1>>` where the upper layer wants a new semantic boundary, use `wrap_as(reason, detail)`.
+8. For real underlying errors, prefer explicit source APIs:
+   - `with_std_source(...)`
+   - `with_struct_source(...)`
+   - `source_std(...)`
+   - `source_struct(...)`
+9. For stable machine export, prefer `snapshot().stable_export()`.
+10. For human diagnostics and redaction, prefer `report()`, `render(...)`, `render_redacted(...)`, `exposure_snapshot(...)`, and `http_response(...)`.
 
-## Recommended Decision Tree
+## Decision Tree
 
-- Upstream is `Result<T, E>` and `E: std::error::Error`: prefer `owe_*_source()` or `owe_source(...)`.
-- Upstream is `Result<T, E>` and `E` is only `Display`: use `owe_*()` or `owe(...)` as a compatibility path.
-- Upstream is `Result<T, StructError<R1>>` and the upper layer only remaps reason type: prefer `err_conv()`.
-- Upstream is `Result<T, StructError<R1>>` and the upper layer wants a new semantic boundary: prefer `err_wrap(...)`.
-- Avoid routing `StructError<_>` back through `.owe_*()` or `.owe_*_source()`.
+- Upstream is `Result<T, E>` and `E` is a supported non-structured error entering the system the first time: use `into_as(...)`.
+- Upstream is `Result<T, StructError<R1>>` and the upper layer only remaps reason type: use `err_conv()`.
+- Upstream is `Result<T, StructError<R1>>` and the upper layer wants a new semantic boundary with preserved lower structured source: use `wrap_as(...)`.
+- You are attaching a plain standard error directly while building a `StructError`: use `with_std_source(...)` or `builder.source_std(...)`.
+- You are attaching a lower `StructError<_>` as structured source: use `with_struct_source(...)` or `builder.source_struct(...)`.
+- A boundary requires `std::error::Error`: use `as_std()`, `into_std()`, `into_boxed_std()`, or `into_dyn_std()` instead of assuming `StructError<R>` itself is a standard error.
+- Use legacy `owe(...)`, `owe_*()`, `err_wrap(...)`, `with_source(...)`, `want(...)`, or `with(...)` only when maintaining old code.
 
-## Category Selection
+## Domain Enum Guidance
 
-- `owe_validation_source` / `ValidationError` / `100`: invalid input, parsing, schema, format, constraint checks.
-- `owe_biz_source` / `BusinessError` / `101`: expected domain rule violations and state conflicts.
-- `UvsReason::not_found_error()` / `102`: missing record, file, object, or identity.
-- `UvsReason::permission_error()` / `103`: authn/authz failures.
-- `owe_logic_source` / `LogicError` / `104`: internal invariant bugs, not user mistakes.
-- `owe_rule_source` / `RunRuleError` / `105`: rule engine or runtime rule failure.
-- `owe_data_source` / `DataError` / `200`: data corruption, serialization, DB data processing.
-- `owe_sys_source` / `SystemError` / `201`: OS, filesystem, mutex poisoning, process-level failure.
-- `owe_net_source` / `NetworkError` / `202`: connectivity, DNS, HTTP transport failure.
-- `owe_res_source` / `ResourceError` / `203`: capacity, memory, disk, pool exhaustion.
-- `owe_timeout_source` / `TimeoutError` / `204`: deadline exceeded.
-- `owe_conf_source` / `ConfigError(Core)` / `300`: missing or invalid config.
-- `UvsReason::external_error()` / `301`: third-party dependency or remote service failure.
+- Prefer `#[derive(OrionError)]` on enums or structs used as reasons.
+- Use explicit stable identities for business-facing variants.
+- Keep the `Uvs(UvsReason)` transparent variant to reuse shared category / retry / severity semantics.
+- Root-visible `ErrorCode` remains valid, but treat it as a compatibility numeric code rather than the primary external identity.
+
+## Import Guidance
+
+- Default for new application code:
+  - `use orion_error::prelude::*;`
+  - then add small layered imports such as `reason::UvsReason` or `runtime::OperationContext`
+- Prefer explicit layered imports when reviewing architecture boundaries.
+- Avoid broad root imports except for the small primary-path names.
+- `advanced_prelude::*` is for protocol/schema tests and migration verification, not normal business modules.
+
+## Exposure, Report, Snapshot
+
+- Protocol/redaction APIs are centered on:
+  - `DefaultExposurePolicy`
+  - `ExposurePolicy`
+  - `ExposureDecision`
+  - `ExposureView`
+- Stable export path:
+  - `snapshot()`
+  - `stable_export()`
+  - `to_stable_snapshot_json()` when `serde_json` is enabled
+- Human/report path:
+  - `report()`
+  - `render(...)`
+  - `render_redacted(...)`
+- Protocol projection path:
+  - `identity_snapshot()`
+  - `exposure_snapshot(...)`
+  - `http_response(...)`
+  - `rpc_response(...)`
+  - `cli_response(...)`
+  - `log_response(...)`
 
 ## Logging And Features
 
-- Default feature includes `log`; optional features are `log`, `tracing`, and `serde`.
-- Use `with_auto_log()` on `OperationContext` to emit a Drop-time result log. Default result is failure; call `mark_suc()` or use `scoped_success()` on success paths.
-- Use `ctx.info/debug/warn/error/trace(...)` or `ctx.log_*` aliases for explicit logs. These are no-ops without a logging feature.
-- Do not enable both `log` and `tracing` casually; the code prefers tracing when enabled.
+- Default features include `log` and `derive`.
+- Optional features include `tracing`, `serde`, `serde_json`, `anyhow`, and `toml`.
+- `OperationContext` still carries logging helpers.
+- Prefer current context APIs such as `doing(...)`, `record_field(...)`, `record_meta(...)`, and `with_context(...)` in examples and migration advice.
 
 ## Stale-Doc Guardrails
 
-- Do not copy examples that call `UvsReason::validation_error("message")` or similar; constructors take no arguments.
-- Do not introduce new code using deprecated `with_exit_log`, `with`, or `with_path`; use `with_auto_log` and `record`.
-- Do not recommend `operation_want()`; it has been removed.
-- Do not teach `target()` as the preferred getter; prefer `target_main()` and `target_path()`.
-- Do not default to `.owe_*()` for normal Rust errors; default to `.owe_*_source()`.
-- Do not recommend consuming only `source_chain()` for governance. Prefer `source_frames()`.
-- If README/tutorial examples disagree with `src/core/*.rs` or tests, follow the source and tests.
+- Do not teach `thiserror`-only reason enums as the preferred `0.7` style; prefer `#[derive(OrionError)]`.
+- Do not present `ErrorPolicy*` or `policy_*` as current public APIs.
+- Do not assume `StructError<R>` implements `std::error::Error` directly.
+- Do not recommend `owe_*()` as the default path for new code.
+- Do not route a `StructError<_>` back through `into_as(...)`.
+- Do not treat `ErrorCode` as the primary external identity; use stable identity / `ErrorIdentity.code`.
+- Do not recommend public field-name constants for report/snapshot JSON shapes; these are not part of the stable public API.
+- If docs disagree with `src/`, tests, or examples in `orion-error`, follow the source and tests.
 
 ## References
 
-Read `references/patterns.md` when you need copyable Rust templates or a compact API map.
+Read `references/patterns.md` when you need copyable Rust templates for `0.7.x`.

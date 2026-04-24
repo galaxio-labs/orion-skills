@@ -4,143 +4,179 @@
 
 ```rust
 use derive_more::From;
-use orion_error::{ErrorCode, StructError, UvsReason};
-use thiserror::Error;
+use orion_error::{
+    prelude::*,
+    reason::UvsReason,
+    runtime::OperationContext,
+};
 
-#[derive(Debug, Error, PartialEq, Clone, From)]
-pub enum AppReason {
-    #[error("invalid request")]
+#[derive(Debug, Clone, PartialEq, From, OrionError)]
+enum AppReason {
+    #[orion_error(identity = "biz.invalid_request")]
     InvalidRequest,
-    #[error("entity not found")]
+    #[orion_error(identity = "biz.entity_not_found")]
     EntityNotFound,
-    #[error("{0}")]
+    #[orion_error(transparent)]
     Uvs(UvsReason),
-}
-
-impl ErrorCode for AppReason {
-    fn error_code(&self) -> i32 {
-        match self {
-            Self::InvalidRequest => 1000,
-            Self::EntityNotFound => 1001,
-            Self::Uvs(uvs) => uvs.error_code(),
-        }
-    }
 }
 
 pub type AppError = StructError<AppReason>;
 ```
 
-`DomainReason` is automatically available when trait bounds are satisfied, so an empty manual impl is usually unnecessary.
+新代码里，优先让 `OrionError` derive 生成 reason 相关能力，而不是手写 `thiserror::Error` + 多个 trait impl。
 
 ## Local Error Construction
 
 ```rust
-use orion_error::{ContextRecord, OperationContext, StructError};
+use orion_error::{
+    prelude::*,
+    reason::UvsReason,
+    runtime::OperationContext,
+};
 
 fn validate(id: &str) -> Result<(), AppError> {
-    let mut ctx = OperationContext::want("validate entity");
-    ctx.record("entity_id", id);
+    let mut ctx = OperationContext::doing("validate entity");
+    ctx.record_field("entity_id", id);
+    ctx.record_meta("component.name", "entity_service");
 
     if id.is_empty() {
-        return Err(StructError::builder(AppReason::InvalidRequest)
-            .detail("entity_id is empty")
-            .context_ref(&ctx)
-            .finish());
+        return Err(
+            StructError::from(AppReason::InvalidRequest)
+                .with_detail("entity_id is empty")
+                .with_context(&ctx),
+        );
     }
 
     Ok(())
 }
 ```
 
-## Converting Foreign Errors
+## Converting Foreign Errors Into The Structured System
 
 ```rust
-use orion_error::{ErrorOweSource, StructError, UvsReason};
+use orion_error::{
+    prelude::*,
+    reason::UvsReason,
+};
 
 fn load_config() -> Result<String, StructError<UvsReason>> {
-    std::fs::read_to_string("config.toml").owe_conf_source()
-}
-
-fn call_remote() -> Result<String, StructError<UvsReason>> {
-    http_call().owe_net_source()
+    std::fs::read_to_string("config.toml")
+        .into_as(UvsReason::config_error(), "read config failed")
 }
 ```
 
-Prefer `.owe_*_source()` for normal Rust error types so the real source chain is preserved.
-Legacy `.owe_*()` only copies the display string into `detail`.
+默认主路径是 `into_as(...)`，而不是旧的 `.owe_*()`。
+
+如果要显式接入下游自定义 raw `StdError`，使用 `bridge::raw_source(...)`。
 
 ## Converting Between Layers
 
 ```rust
+use derive_more::From;
 use orion_error::{
-    ContextRecord, ErrorConv, ErrorWith, OperationContext, StructError, UvsReason,
+    prelude::*,
+    reason::UvsReason,
+    runtime::OperationContext,
+    conversion::ErrorConv,
 };
+
+#[derive(Debug, Clone, PartialEq, From, OrionError)]
+enum RepoReason {
+    #[orion_error(identity = "sys.repo_missing")]
+    Missing,
+    #[orion_error(transparent)]
+    Uvs(UvsReason),
+}
+
+#[derive(Debug, Clone, PartialEq, From, OrionError)]
+enum ServiceReason {
+    #[orion_error(identity = "biz.entity_not_found")]
+    EntityNotFound,
+    #[orion_error(transparent)]
+    Uvs(UvsReason),
+}
 
 impl From<RepoReason> for ServiceReason {
     fn from(value: RepoReason) -> Self {
         match value {
-            RepoReason::Missing => ServiceReason::Uvs(UvsReason::not_found_error()),
-            RepoReason::Uvs(uvs) => ServiceReason::Uvs(uvs),
+            RepoReason::Missing => ServiceReason::EntityNotFound,
+            RepoReason::Uvs(reason) => ServiceReason::Uvs(reason),
         }
     }
 }
 
 fn service_call(id: &str) -> Result<Entity, StructError<ServiceReason>> {
-    let mut ctx = OperationContext::want("service_call");
-    ctx.record("entity_id", id);
+    let mut ctx = OperationContext::doing("service_call");
+    ctx.record_field("entity_id", id);
 
     repo_get(id)
-        .want("repo_get")
-        .with(&ctx)
+        .doing("repo_get")
+        .with_context(&ctx)
         .err_conv()
 }
 ```
 
-Use `.err_conv()` only when the target reason implements `From<source reason>`.
+`err_conv()` 只用于 reason 类型转换，不建立新的语义边界。
 
-If the upper layer wants a brand-new reason boundary instead of a reason-type mapping:
+如果上层想建立新的语义边界，同时保留下层结构化 source：
 
 ```rust
-use orion_error::{ErrorWrap, StructError, UvsReason};
+use orion_error::{
+    prelude::*,
+    reason::UvsReason,
+};
 
 fn service_call(id: &str) -> Result<Entity, StructError<ServiceReason>> {
     repo_get(id)
-        .err_wrap(ServiceReason::Uvs(UvsReason::external_error()))
+        .wrap_as(ServiceReason::Uvs(UvsReason::external_error()), "repo call failed")
 }
 ```
 
-## Logging Scope
+## Explicit Source Attachment
 
 ```rust
-use orion_error::{op_context, ContextRecord};
+use orion_error::reason::UvsReason;
+use orion_error::StructError;
 
-fn handle(order_id: &str) -> Result<(), AppError> {
-    let mut ctx = op_context!("handle order").with_auto_log();
-    ctx.record("order_id", order_id);
-
-    do_work(order_id)?;
-    ctx.mark_suc();
-    Ok(())
+fn persist() -> Result<(), StructError<UvsReason>> {
+    do_write().map_err(|err| {
+        StructError::from(UvsReason::system_error())
+            .with_detail("write failed")
+            .with_std_source(err)
+    })
 }
 ```
 
-For scoped success:
+如果下层已经是 `StructError<_>`，优先使用 `with_struct_source(...)`。
+
+## Bridge To Standard Error
 
 ```rust
-let mut ctx = op_context!("handle order").with_auto_log();
-{
-    let mut scope = ctx.scoped_success();
-    scope.record("order_id", order_id);
-    do_work(order_id)?;
-}
+let owned_std = err.clone().into_std();
+let borrowed_std = err.as_std();
+let boxed_std = err.into_boxed_std();
 ```
+
+需要进入 `std::error::Error` 生态时，走 bridge API，不要默认把 `StructError<R>` 当成标准错误类型本身。
+
+## Report / Snapshot / Exposure
+
+```rust
+let exposure_policy = DefaultExposurePolicy;
+let report = err.report();
+let text = err.render_user_debug(&exposure_policy);
+let snapshot = err.snapshot().stable_export();
+let http = err.http_response(&exposure_policy);
+```
+
+当前协议命名统一是 `Exposure*`，不是 `ErrorPolicy*`。
 
 ## Validation Commands
 
 Run from `orion-error/`:
 
 ```bash
-cargo fmt --all -- --check
+cargo fmt --all
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features -- --test-threads=1
 cargo run --example order_case
