@@ -61,13 +61,13 @@ use orion_error::{
 
 fn load_config() -> Result<String, StructError<UvsReason>> {
     std::fs::read_to_string("config.toml")
-        .into_as(UvsReason::config_error(), "read config failed")
+        .into_as(UvsReason::core_conf(), "read config failed")
 }
 ```
 
 默认主路径是 `into_as(...)`，而不是旧的 `.owe_*()`。
 
-如果要显式接入下游自定义 raw `StdError`，使用 `bridge::raw_source(...)`。
+如果要显式接入下游自定义 raw `StdError`，使用 `interop::raw_source(...)`。
 
 ## Converting Between Layers
 
@@ -132,7 +132,7 @@ fn service_call(id: &str) -> Result<Entity, StructError<ServiceReason>> {
 }
 ```
 
-## Explicit Source Attachment
+## Source Attachment
 
 ```rust
 use orion_error::reason::UvsReason;
@@ -142,14 +142,16 @@ fn persist() -> Result<(), StructError<UvsReason>> {
     do_write().map_err(|err| {
         StructError::from(UvsReason::system_error())
             .with_detail("write failed")
-            .with_std_source(err)
+            .with_source(err)
     })
 }
 ```
 
-如果下层已经是 `StructError<_>`，优先使用 `with_struct_source(...)`。
+`with_source(...)` 是当前推荐主路径。它会自动处理普通 `StdError` 和下层
+`StructError<_>` source。`with_std_source(...)` / `with_struct_source(...)`
+只在测试、调试或需要显式表达 source 通道时使用。
 
-## Bridge To Standard Error
+## Interop With Standard Error
 
 ```rust
 let owned_std = err.clone().into_std();
@@ -157,16 +159,17 @@ let borrowed_std = err.as_std();
 let boxed_std = err.into_boxed_std();
 ```
 
-需要进入 `std::error::Error` 生态时，走 bridge API，不要默认把 `StructError<R>` 当成标准错误类型本身。
+需要进入 `std::error::Error` 生态时，走 interop API，不要默认把 `StructError<R>` 当成标准错误类型本身。
 
 ## Report / Snapshot / Exposure
 
 ```rust
 let exposure_policy = DefaultExposurePolicy;
 let report = err.report();
-let text = err.render_user_debug(&exposure_policy);
+let proto = err.exposure_snapshot(&exposure_policy);
+let text = proto.render_user_debug();
 let snapshot = err.snapshot().stable_export();
-let http = err.http_response(&exposure_policy);
+let http = proto.to_http_error_json()?;
 ```
 
 当前协议命名统一是 `Exposure*`，不是 `ErrorPolicy*`。
