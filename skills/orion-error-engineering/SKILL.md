@@ -1,6 +1,6 @@
 ---
 name: orion-error-engineering
-description: "Use when working with the Rust crate orion-error: adopting it in services, defining OrionError enums, choosing UvsReason categories, adding StructError context, using IntoAs/ErrorWrapAs/ErrorConv correctly, integrating report/snapshot/interop APIs, or fixing stale 0.6/0.7-era orion-error examples."
+description: "Use when working with the Rust crate orion-error: adopting it in services, defining OrionError enums, choosing UnifiedReason categories, adding StructError context, using ToStructError/SourceErr/ConvErr correctly, leveraging transparent UnifiedReason delegate constructors, integrating report/protocol/interop APIs, or fixing stale 0.6/0.7-era orion-error examples."
 ---
 
 # Orion Error Engineering
@@ -27,7 +27,6 @@ Use this skill for source-accurate work with the `orion-error` Rust crate.
   - `runtime::*`
   - `conversion::*`
   - `report::*`
-  - `snapshot::*`
   - `protocol::*`
   - `interop::*`
   - `reason::*`
@@ -38,25 +37,30 @@ Use this skill for source-accurate work with the `orion-error` Rust crate.
 
 1. Define a domain enum with `#[derive(OrionError)]`.
 2. Give business variants stable `#[orion_error(identity = "...")]` identities.
-3. Keep a transparent `Uvs(UvsReason)` variant for shared infrastructure categories.
-4. Use `OperationContext::doing(...)` plus `record_field(...)` / `record_meta(...)` for structured context.
-5. For a normal `Result<T, E>` entering the structured system the first time, prefer `into_as(reason, detail)`.
-6. For an upstream `Result<T, StructError<R1>>` that only changes reason type, use `err_conv()`.
-7. For an upstream `Result<T, StructError<R1>>` where the upper layer wants a new semantic boundary, use `wrap_as(reason, detail)`.
-8. For real underlying errors, prefer unified source APIs:
+3. Keep a transparent `General(UnifiedReason)` variant for shared infrastructure categories.
+   `#[derive(OrionError)]` exposes the full set of `UnifiedReason` delegate constructors on the outer enum, so prefer calls like `AppReason::system_error()` or `AppReason::validation_error()` over `AppReason::from(UnifiedReason::system_error())`.
+4. Use `OperationContext::doing(...)` plus chained `with_field(...)` / `with_meta(...)` for structured context.
+5. For a single domain reason turning into `StructError<R>`, prefer `to_err()`.
+6. For a normal `Result<T, E>` entering the structured system the first time, prefer `source_err(reason, detail)`.
+7. For an upstream `Result<T, StructError<R1>>` that only changes reason type, use `conv_err()`.
+8. For an upstream error where the upper layer wants a new semantic boundary, use `source_err(reason, detail)`.
+9. For real underlying errors, prefer unified source APIs:
    - `with_source(...)`
    - `StructErrorBuilder::source(...)`
    These auto-route raw `StdError` and lower `StructError<_>` sources.
-9. For stable machine export, prefer `snapshot().stable_export()`.
-10. For human diagnostics and redaction, prefer `report()`, `render(...)`, `render_redacted(...)`, `exposure_snapshot(...)`, and `to_*_error_json()` when `serde_json` is enabled.
+10. For stable machine identity, prefer `identity_snapshot()` / `ErrorIdentity.code`.
+11. For protocol projection, prefer `exposure(...)` / `into_exposure(...)` and `to_*_error_json()` when `serde_json` is enabled.
+12. For human diagnostics and redaction, prefer `report()`, `render(...)`, `render_redacted(...)`, and `render_user_debug(...)` on protocol snapshots.
 
 ## Decision Tree
 
-- Upstream is `Result<T, E>` and `E` is a supported non-structured error entering the system the first time: use `into_as(...)`.
-- Upstream is `Result<T, StructError<R1>>` and the upper layer only remaps reason type: use `err_conv()`.
-- Upstream is `Result<T, StructError<R1>>` and the upper layer wants a new semantic boundary with preserved lower structured source: use `wrap_as(...)`.
+- Upstream is `Result<T, E>` and `E` is a supported source entering the structured system: use `source_err(reason, detail)`.
+- Upstream is `Result<T, StructError<R1>>` and the upper layer only remaps reason type: use `conv_err()`.
+- Upstream is `Result<T, StructError<R1>>` and the upper layer wants a new semantic boundary with preserved lower structured source: use `source_err(reason, detail)`.
+- A single reason enum value needs to become a `StructError<R>`: use `to_err()`.
 - You are attaching any source directly while building a `StructError`: use `with_source(...)` or `builder.source(...)`.
 - You are intentionally testing or documenting source classification internals: `with_std_source(...)`, `with_struct_source(...)`, `builder.source_std(...)`, and `builder.source_struct(...)` remain explicit lower-level APIs.
+- `err_conv()` is a deprecated compatibility alias for `conv_err()`. Old call sites will warn; new code should use `conv_err()`.
 - A boundary requires `std::error::Error`: use `as_std()`, `into_std()`, `into_boxed_std()`, or `into_dyn_std()` instead of assuming `StructError<R>` itself is a standard error.
 - If you see legacy `owe(...)`, `owe_*()`, `err_wrap(...)`, `want(...)`, or `with(...)` in examples, treat that material as stale and migrate to the current workflow.
 
@@ -64,47 +68,59 @@ Use this skill for source-accurate work with the `orion-error` Rust crate.
 
 - Prefer `#[derive(OrionError)]` on enums or structs used as reasons.
 - Use explicit stable identities for business-facing variants.
-- Keep the `Uvs(UvsReason)` transparent variant to reuse shared category / retry / severity semantics.
+- Keep the `General(UnifiedReason)` transparent variant to reuse shared category / retry / severity semantics.
+- When the variant is transparent over `UnifiedReason`, prefer the generated delegate constructors (`core_conf()`, `validation_error()`, `system_error()`, etc.) on the outer enum.
 - Root-visible `ErrorCode` remains valid, but treat it as a compatibility numeric code rather than the primary external identity.
 
 ## Import Guidance
 
 - Default for new application code:
   - `use orion_error::prelude::*;`
-  - then add small layered imports such as `reason::UvsReason` or `runtime::OperationContext`
+  - then add small layered imports such as `runtime::OperationContext`, `reason::UnifiedReason`, `protocol::DefaultExposurePolicy`, or `conversion::{ToStructError, SourceErr, ConvErr}`
 - Prefer explicit layered imports when reviewing architecture boundaries.
 - Avoid broad root imports except for the small primary-path names.
 - `dev::prelude::*` is for protocol/schema tests and migration verification, not normal business modules.
 
-## Exposure, Report, Snapshot
+## Exposure, Report, Protocol
 
 - Protocol/redaction APIs are centered on:
   - `DefaultExposurePolicy`
   - `ExposurePolicy`
   - `ExposureDecision`
-  - `ExposureView`
-- Stable export path:
-  - `snapshot()`
-  - `stable_export()`
-  - `to_stable_snapshot_json()` when `serde_json` is enabled
+  - `ErrorProtocolSnapshot`
+- Stable identity path:
+  - `identity_snapshot()`
+  - `ErrorIdentity.code`
 - Human/report path:
   - `report()`
+  - `into_report()`
   - `render(...)`
   - `render_redacted(...)`
 - Protocol projection path:
-  - `identity_snapshot()`
-  - `exposure_snapshot(...)`
+  - `exposure(...)`
+  - `into_exposure(...)`
   - `to_http_error_json()`
   - `to_rpc_error_json()`
   - `to_cli_error_json()`
   - `to_log_error_json()`
+  - `render_user_debug(...)`
+  - `render_user_debug_redacted(...)`
 
 ## Logging And Features
 
 - Default features include `log` and `derive`.
 - Optional features include `tracing`, `serde`, `serde_json`, `anyhow`, and `toml`.
 - `OperationContext` still carries logging helpers.
-- Prefer current context APIs such as `doing(...)`, `record_field(...)`, `record_meta(...)`, and `with_context(...)` in examples and migration advice.
+- Prefer current context APIs such as `doing(...)`, `with_field(...)`, `with_meta(...)`, and `with_context(...)` in examples and migration advice. Use `record_field(...)` / `record_meta(...)` only when code already holds a mutable context reference.
+
+## Docs And Site Guidance
+
+- Current docs are two mdBooks:
+  - English: `docs/en/book.toml`, source under `docs/en/src/`
+  - Chinese: `docs/zh/book.toml`, source under `docs/zh/src/`
+- Root `docs/index.html` is the language selector; generated output lives under `site/en/` and `site/zh/`.
+- When writing governance/AI docs, do not claim "error-handling code is 40-60% of development work." The defensible claim is that finding/fixing bugs and avoidable rework are often cited in the 40-60% effort range, while exception/error-handling code itself is a much smaller source-code fraction in field studies.
+- Keep docs concise and distinguish current 0.8 API from ideal architecture or future design notes.
 
 ## Stale-Doc Guardrails
 
@@ -112,10 +128,16 @@ Use this skill for source-accurate work with the `orion-error` Rust crate.
 - Do not present `ErrorPolicy*` or `policy_*` as current public APIs.
 - Do not assume `StructError<R>` implements `std::error::Error` directly.
 - Do not recommend `owe_*()` as the default path for new code.
+- Do not recommend `StructError::from(reason)` as the default path for new code; prefer `to_err()`.
+- Do not recommend `into_as(...)`; use `source_err(...)`.
+- Do not recommend `upcast()`; use `conv_err()`.
+- Do not recommend `wrap_as(...)` or `ErrorWrapAs`; that API has been removed and semantic-boundary wrapping now goes through `source_err(...)`.
+- Do not recommend `err_conv()` as the primary conversion path; prefer `conv_err()`.
 - Do not recommend `with_std_source(...)` / `with_struct_source(...)` as the normal source attachment path; prefer `with_source(...)`.
-- Do not route a `StructError<_>` back through `into_as(...)`.
+- Do not recommend `AppReason::from(UnifiedReason::...)` as the default way to build a transparent `UnifiedReason` variant; prefer the derived delegate constructor on the outer enum.
+- Do not route a `StructError<_>` through legacy `into_as(...)`; use `source_err(...)` when intentionally preserving it as a source under a new reason.
 - Do not treat `ErrorCode` as the primary external identity; use stable identity / `ErrorIdentity.code`.
-- Do not recommend public field-name constants for report/snapshot JSON shapes; these are not part of the stable public API.
+- Do not recommend public field-name constants for report/protocol JSON shapes; these are not part of the stable public API.
 - If docs disagree with `src/`, tests, or examples in `orion-error`, follow the source and tests.
 
 ## References
