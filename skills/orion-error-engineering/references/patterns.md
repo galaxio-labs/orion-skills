@@ -70,6 +70,17 @@ Default entry is `source_err(reason, detail)`, not old `into_as(...)` / `.owe_*(
 
 For downstream custom raw `StdError` types, opt in with `interop::raw_source(...)` plus `RawStdError`.
 
+For any `StdError` that doesn't implement `UnstructuredSource` (e.g. `git2::Error`, `reqwest::Error`), use `source_raw_err(reason, detail)`:
+
+```rust
+use orion_error::prelude::*;
+
+fn clone_repo() -> Result<(), StructError<UnifiedReason>> {
+    git2::Repository::open(".")
+        .source_raw_err(UnifiedReason::data_error(), "open repo")
+}
+```
+
 ## Converting Between Layers
 
 ```rust

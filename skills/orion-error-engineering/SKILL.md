@@ -31,6 +31,9 @@ Use this skill for source-accurate work with the `orion-error` Rust crate.
   - `interop::*`
   - `reason::*`
   - `dev::testing::*`
+- `SourceRawErr` + `source_raw_err(Reason, detail)` accepts any `StdError`, no `UnstructuredSource` impl needed. This is the escape hatch for third-party error types (e.g. `git2::Error`, `reqwest::Error`).
+- `source_err(Reason, detail)` remains the preferred path when `E: UnstructuredSource` (e.g. `std::io::Error`).
+- `with_source(err)` is the single public source-attachment path on `StructError`; `with_std_source` / `with_struct_source` are `pub(crate)`.
 - Legacy `owe(...)`, `owe_*()`, `err_wrap(...)`, `want(...)`, and `with(...)` paths are removed from the current primary API.
 
 ## Recommended 0.8 Workflow
@@ -41,25 +44,26 @@ Use this skill for source-accurate work with the `orion-error` Rust crate.
    `#[derive(OrionError)]` exposes the full set of `UnifiedReason` delegate constructors on the outer enum, so prefer calls like `AppReason::system_error()` or `AppReason::validation_error()` over `AppReason::from(UnifiedReason::system_error())`.
 4. Use `OperationContext::doing(...)` plus chained `with_field(...)` / `with_meta(...)` for structured context.
 5. For a single domain reason turning into `StructError<R>`, prefer `to_err()`.
-6. For a normal `Result<T, E>` entering the structured system the first time, prefer `source_err(reason, detail)`.
-7. For an upstream `Result<T, StructError<R1>>` that only changes reason type, use `conv_err()`.
-8. For an upstream error where the upper layer wants a new semantic boundary, use `source_err(reason, detail)`.
-9. For real underlying errors, prefer unified source APIs:
-   - `with_source(...)`
-   - `StructErrorBuilder::source(...)`
-   These auto-route raw `StdError` and lower `StructError<_>` sources.
+6. For a normal `Result<T, E>` entering the structured system the first time, prefer `source_err(reason, detail)` when `E: UnstructuredSource` (e.g. `std::io::Error`).
+7. For third-party `StdError` types that don't implement `UnstructuredSource` (e.g. `git2::Error`, `reqwest::Error`), use `source_raw_err(reason, detail)`.
+8. For an upstream `Result<T, StructError<R1>>` that only changes reason type, use `conv_err()`.
+9. For an upstream error where the upper layer wants a new semantic boundary, use `source_err(reason, detail)`.
+10. For real underlying errors, prefer unified source APIs:
+    - `with_source(...)` — single public source-attachment path.
+    - `StructErrorBuilder::source(...)`
+    These auto-route raw `StdError` and lower `StructError<_>` sources.
 10. For stable machine identity, prefer `identity_snapshot()` / `ErrorIdentity.code`.
 11. For protocol projection, prefer `exposure(...)` / `into_exposure(...)` and `to_*_error_json()` when `serde_json` is enabled.
 12. For human diagnostics and redaction, prefer `report()`, `render(...)`, `render_redacted(...)`, and `render_user_debug(...)` on protocol snapshots.
 
 ## Decision Tree
 
-- Upstream is `Result<T, E>` and `E` is a supported source entering the structured system: use `source_err(reason, detail)`.
+- Upstream is `Result<T, E>` and `E: UnstructuredSource` (e.g. `std::io::Error`): use `source_err(reason, detail)`.
+- Upstream is `Result<T, E>` and `E: StdError` but NOT `UnstructuredSource` (e.g. `git2::Error`, `reqwest::Error`): use `source_raw_err(reason, detail)`.
 - Upstream is `Result<T, StructError<R1>>` and the upper layer only remaps reason type: use `conv_err()`.
 - Upstream is `Result<T, StructError<R1>>` and the upper layer wants a new semantic boundary with preserved lower structured source: use `source_err(reason, detail)`.
 - A single reason enum value needs to become a `StructError<R>`: use `to_err()`.
 - You are attaching any source directly while building a `StructError`: use `with_source(...)` or `builder.source(...)`.
-- You are intentionally testing or documenting source classification internals: `with_std_source(...)`, `with_struct_source(...)`, `builder.source_std(...)`, and `builder.source_struct(...)` remain explicit lower-level APIs.
 - `err_conv()` is a deprecated compatibility alias for `conv_err()`. Old call sites will warn; new code should use `conv_err()`.
 - A boundary requires `std::error::Error`: use `as_std()`, `into_std()`, `into_boxed_std()`, or `into_dyn_std()` instead of assuming `StructError<R>` itself is a standard error.
 - If you see legacy `owe(...)`, `owe_*()`, `err_wrap(...)`, `want(...)`, or `with(...)` in examples, treat that material as stale and migrate to the current workflow.
@@ -76,7 +80,7 @@ Use this skill for source-accurate work with the `orion-error` Rust crate.
 
 - Default for new application code:
   - `use orion_error::prelude::*;`
-  - then add small layered imports such as `runtime::OperationContext`, `reason::UnifiedReason`, `protocol::DefaultExposurePolicy`, or `conversion::{ToStructError, SourceErr, ConvErr}`
+  - then add small layered imports such as `runtime::OperationContext`, `reason::UnifiedReason`, `protocol::DefaultExposurePolicy`, or `conversion::{ToStructError, SourceErr, SourceRawErr, ConvErr}`
 - Prefer explicit layered imports when reviewing architecture boundaries.
 - Avoid broad root imports except for the small primary-path names.
 - `dev::prelude::*` is for protocol/schema tests and migration verification, not normal business modules.
@@ -133,7 +137,7 @@ Use this skill for source-accurate work with the `orion-error` Rust crate.
 - Do not recommend `upcast()`; use `conv_err()`.
 - Do not recommend `wrap_as(...)` or `ErrorWrapAs`; that API has been removed and semantic-boundary wrapping now goes through `source_err(...)`.
 - Do not recommend `err_conv()` as the primary conversion path; prefer `conv_err()`.
-- Do not recommend `with_std_source(...)` / `with_struct_source(...)` as the normal source attachment path; prefer `with_source(...)`.
+- `with_std_source(...)` / `with_struct_source(...)` are `pub(crate)`; use `with_source(...)` as the single public path.
 - Do not recommend `AppReason::from(UnifiedReason::...)` as the default way to build a transparent `UnifiedReason` variant; prefer the derived delegate constructor on the outer enum.
 - Do not route a `StructError<_>` through legacy `into_as(...)`; use `source_err(...)` when intentionally preserving it as a source under a new reason.
 - Do not treat `ErrorCode` as the primary external identity; use stable identity / `ErrorIdentity.code`.
