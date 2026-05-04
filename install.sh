@@ -19,8 +19,8 @@ Options:
                       Default: all
   --name NAME         Destination directory name under the skills dir.
                       Default: orion-skills
-  --copy              Copy files instead of creating a symlink.
-  --symlink           Create a symlink to the current checkout (default).
+  --copy              Copy files into the destination (default).
+  --symlink           Create a symlink to the current checkout.
   --force             Replace an existing destination.
   -h, --help          Show this help message.
 
@@ -28,14 +28,14 @@ Examples:
   ./install.sh --global
   ./install.sh --global --agent claude
   ./install.sh --project /path/to/repo
-  ./install.sh --project /path/to/repo --copy
+  ./install.sh --project /path/to/repo --symlink
 EOF
 }
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$SCRIPT_DIR"
 
-INSTALL_MODE="symlink"
+INSTALL_MODE="copy"
 INSTALL_SCOPE="global"
 PROJECT_DIR=""
 DEST_SKILLS_DIR=""

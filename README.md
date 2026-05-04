@@ -82,11 +82,18 @@ By default this installs into both:
 - `~/.codex/skills/orion-skills`
 - `~/.claude/skills/orion-skills`
 
-By default `install.sh` creates a symlink to the current checkout. If you want a copied snapshot instead:
+By default `install.sh` copies the current checkout into the target skills directory:
 
 ```bash
-./install.sh --global --copy
-./install.sh --project /path/to/your-project --copy
+./install.sh --global
+./install.sh --project /path/to/your-project
+```
+
+Use symlink mode only when you want the installed skills to track this checkout directly:
+
+```bash
+./install.sh --global --symlink
+./install.sh --project /path/to/your-project --symlink
 ```
 
 ### Option 3: install individual nested skills
@@ -123,7 +130,7 @@ git -C ~/.codex/skills/orion-skills pull --ff-only
 
 If you installed nested skills individually with the GitHub installer, reinstall them after reviewing upstream changes.
 
-If you used `install.sh` in symlink mode, updating the checkout updates the installed skill automatically.
+For copied installs, rerun `install.sh --force` after reviewing changes. If you used symlink mode, updating the checkout updates the installed skill automatically.
 
 ## Layout
 

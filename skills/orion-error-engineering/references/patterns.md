@@ -26,6 +26,21 @@ pub type AppError = StructError<AppReason>;
 
 New code should usually derive `OrionError` instead of hand-writing `Display`, `DomainReason`, `ErrorCode`, and `ErrorIdentityProvider`.
 
+Reasons should normally be unit enum variants. Keep dynamic diagnostics on `StructError`, not inside the reason:
+
+```rust
+// Prefer this:
+Reason::StorageFull
+    .to_err()
+    .with_detail(payload)
+
+// Or when converting a source error:
+result.source_err(Reason::StorageFull, payload)
+
+// Avoid this for diagnostics:
+Reason::StorageFull(payload)
+```
+
 ## Local Error Construction
 
 ```rust
@@ -79,6 +94,44 @@ fn clone_repo() -> Result<(), StructError<UnifiedReason>> {
     git2::Repository::open(".")
         .source_raw_err(UnifiedReason::data_error(), "open repo")
 }
+```
+
+When the relevant feature is enabled, `anyhow::Error`, `serde_json::Error`, and `toml` errors can use `source_err(...)` directly because the crate provides bridges for them.
+
+## Migrating Existing Error Code
+
+When upgrading old code, do the API migration before the reason-shape cleanup:
+
+1. Upgrade `orion-error` and imports.
+2. Replace old `.owe()`, `owe_*()`, `into_as(...)`, `upcast()`, `wrap_as(...)`, `err_wrap(...)`, `want(...)`, and `with(...)`.
+3. Convert boundary errors with `source_err(...)`, `source_raw_err(...)`, or `conv_err()`.
+4. Keep `Reason::X(payload)` temporarily if changing it would create broad constructor churn.
+5. After tests stabilize, migrate to unit variants and move payload information to detail/context/field/meta/source.
+
+Pure wrapping `map_err` should usually become `source_err(...)` or `source_raw_err(...)`:
+
+```rust
+// Before:
+foo().map_err(|e| ExecReason::Io.to_err().with_detail(e.to_string()))?;
+
+// After, for supported source types such as std::io::Error:
+foo().source_err(ExecReason::Io, "read config")?;
+
+// After, for third-party StdError boundaries without a dedicated bridge:
+foo().source_raw_err(ExecReason::system_error(), "call http api")?;
+```
+
+Keep `map_err` for business branching, rewritten user messages, or extra structured context:
+
+```rust
+let port = raw.parse::<u32>().map_err(|err| {
+    let ctx = OperationContext::doing("parse port").with_field("raw_port", raw);
+
+    ExecReason::Args
+        .to_err()
+        .with_detail(format!("bad port: {err}"))
+        .with_context(ctx)
+})?;
 ```
 
 ## Converting Between Layers

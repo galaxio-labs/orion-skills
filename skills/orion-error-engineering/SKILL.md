@@ -31,8 +31,8 @@ Use this skill for source-accurate work with the `orion-error` Rust crate.
   - `interop::*`
   - `reason::*`
   - `dev::testing::*`
-- `SourceRawErr` + `source_raw_err(Reason, detail)` accepts any `StdError`, no `UnstructuredSource` impl needed. This is the escape hatch for third-party error types (e.g. `git2::Error`, `reqwest::Error`).
-- `source_err(Reason, detail)` remains the preferred path when `E: UnstructuredSource` (e.g. `std::io::Error`).
+- `SourceRawErr` + `source_raw_err(Reason, detail)` accepts any `StdError`, no `UnstructuredSource` impl needed. This is the escape hatch for third-party error types without a dedicated bridge (e.g. `git2::Error`, `reqwest::Error`).
+- `source_err(Reason, detail)` remains the preferred path when `E: UnstructuredSource` (e.g. `std::io::Error`, `serde_json::Error` with `serde_json`, `toml` errors with `toml`, and `anyhow::Error` with `anyhow`).
 - `with_source(err)` is the single public source-attachment path on `StructError`; `with_std_source` / `with_struct_source` are `pub(crate)`.
 - Legacy `owe(...)`, `owe_*()`, `err_wrap(...)`, `want(...)`, and `with(...)` paths are removed from the current primary API.
 
@@ -58,7 +58,7 @@ Use this skill for source-accurate work with the `orion-error` Rust crate.
 
 ## Decision Tree
 
-- Upstream is `Result<T, E>` and `E: UnstructuredSource` (e.g. `std::io::Error`): use `source_err(reason, detail)`.
+- Upstream is `Result<T, E>` and `E: UnstructuredSource` (e.g. `std::io::Error`, feature-enabled `serde_json`, `toml`, or `anyhow` errors): use `source_err(reason, detail)`.
 - Upstream is `Result<T, E>` and `E: StdError` but NOT `UnstructuredSource` (e.g. `git2::Error`, `reqwest::Error`): use `source_raw_err(reason, detail)`.
 - Upstream is `Result<T, StructError<R1>>` and the upper layer only remaps reason type: use `conv_err()`.
 - Upstream is `Result<T, StructError<R1>>` and the upper layer wants a new semantic boundary with preserved lower structured source: use `source_err(reason, detail)`.
@@ -68,10 +68,38 @@ Use this skill for source-accurate work with the `orion-error` Rust crate.
 - A boundary requires `std::error::Error`: use `as_std()`, `into_std()`, `into_boxed_std()`, or `into_dyn_std()` instead of assuming `StructError<R>` itself is a standard error.
 - If you see legacy `owe(...)`, `owe_*()`, `err_wrap(...)`, `want(...)`, or `with(...)` in examples, treat that material as stale and migrate to the current workflow.
 
+## Existing-System Migration Branch
+
+Use this branch when upgrading an existing crate or service with old error APIs, `anyhow::Result`, broad `map_err`, or payload-carrying reason enums.
+
+1. Upgrade the `orion-error` dependency and imports first.
+2. Replace obvious legacy APIs such as `.owe()`, `owe_*()`, `into_as(...)`, `upcast()`, `wrap_as(...)`, `err_wrap(...)`, `want(...)`, and `with(...)`.
+3. Convert boundary errors next:
+   - File IO: prefer `source_err(reason, detail)`.
+   - Command execution: prefer `source_err(...)` for supported std errors, `source_raw_err(...)` for third-party process wrappers.
+   - HTTP/download/upload: usually `source_raw_err(...)` unless the error type has an `UnstructuredSource` bridge.
+   - serde/json/yaml/toml/template/render: use `source_err(...)` when the crate feature provides a bridge, otherwise `source_raw_err(...)`.
+   - `anyhow::Result`: do not expand `anyhow` through core paths; with the `anyhow` feature use `source_err(...)`, otherwise use `source_raw_err(...)` if the type is a plain `StdError` boundary.
+4. Replace pure wrapping `map_err` calls with `source_err(...)`, `source_raw_err(...)`, or `conv_err()`.
+5. Keep payload-carrying reason enums temporarily during the API migration so compile errors stay focused on API changes.
+6. After tests stabilize, migrate domain reasons such as `RunReason`, `ExecReason`, and `GxlReason` toward unit enum variants.
+7. Move the old payload information into `StructError` detail, context, fields, metadata, or source chains.
+
+Unit enum reason modeling is the semantic-convergence phase, not the first API-upgrade step. Doing it too early mixes constructor breakage with diagnostic relocation and makes migrations harder to review.
+
+## MapErr Migration Rules
+
+- Replace pure wrappers like `foo().map_err(|e| Reason::Io.to_err().with_detail(e.to_string()))?` with `foo().source_err(Reason::Io, "read config")?` when `E: UnstructuredSource`.
+- For third-party `StdError` boundaries without a bridge, use `foo().source_raw_err(Reason::system_error(), "call http api")?`.
+- For lower `StructError<R1>` values that only need reason conversion, use `conv_err()`.
+- Keep `map_err` when conversion contains business branching, rewrites a user-facing message, or adds structured fields/context that cannot be expressed cleanly with the chained helpers.
+
 ## Domain Enum Guidance
 
 - Prefer `#[derive(OrionError)]` on enums or structs used as reasons.
 - Use explicit stable identities for business-facing variants.
+- Model domain reasons as unit enum variants whenever possible, e.g. `Reason::InvalidInput`, not `Reason::InvalidInput(payload)`.
+- Do not put diagnostic payloads, file paths, tenant IDs, raw backend messages, or dynamic details inside the reason value. Put them on `StructError` with `to_err().with_detail(...)`, `with_context(OperationContext::...with_field(...) / with_meta(...))`, or the `detail` argument of `source_err(...)`.
 - Keep the `General(UnifiedReason)` transparent variant to reuse shared category / retry / severity semantics.
 - When the variant is transparent over `UnifiedReason`, prefer the generated delegate constructors (`core_conf()`, `validation_error()`, `system_error()`, etc.) on the outer enum.
 - Root-visible `ErrorCode` remains valid, but treat it as a compatibility numeric code rather than the primary external identity.
@@ -133,6 +161,7 @@ Use this skill for source-accurate work with the `orion-error` Rust crate.
 - Do not assume `StructError<R>` implements `std::error::Error` directly.
 - Do not recommend `owe_*()` as the default path for new code.
 - Do not recommend `StructError::from(reason)` as the default path for new code; prefer `to_err()`.
+- Do not introduce data-carrying reason variants like `Reason::X(payload)` for diagnostics; migrate those to `Reason::X.to_err().with_detail(payload)` or preserve the dynamic information in the `source_err(reason, detail)` detail/context path.
 - Do not recommend `into_as(...)`; use `source_err(...)`.
 - Do not recommend `upcast()`; use `conv_err()`.
 - Do not recommend `wrap_as(...)` or `ErrorWrapAs`; that API has been removed and semantic-boundary wrapping now goes through `source_err(...)`.
