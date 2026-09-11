@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added `zed` as a first-class agent target, installing to `~/.agents/skills` (global) and `.agents/skills` (project).
+
 ## 0.1.0
 
 - Added the initial Orion skills collection.

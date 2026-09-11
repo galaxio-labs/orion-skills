@@ -15,8 +15,9 @@ Options:
   --global            Install into user-level agent skills dirs (default).
   --project DIR       Install into project-level agent skills dirs under DIR.
   --dest DIR          Install into an explicit skills directory.
-  --agent NAME        Target agent: codex, claude, or all.
+  --agent NAME        Target agent: codex, claude, zed, or all.
                       Default: all
+  --all               Shorthand for --agent all (codex, claude, and zed).
   --name NAME         Destination directory name under the skills dir.
                       Default: orion-skills
   --copy              Copy files into the destination (default).
@@ -26,7 +27,9 @@ Options:
 
 Examples:
   ./install.sh --global
+  ./install.sh --all
   ./install.sh --global --agent claude
+  ./install.sh --global --agent zed
   ./install.sh --project /path/to/repo
   ./install.sh --project /path/to/repo --symlink
 EOF
@@ -66,6 +69,10 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || { echo "error: --agent requires a value" >&2; exit 1; }
       AGENT_MODE="$2"
       shift 2
+      ;;
+    --all)
+      AGENT_MODE="all"
+      shift
       ;;
     --name)
       [[ $# -ge 2 ]] || { echo "error: --name requires a value" >&2; exit 1; }
@@ -107,6 +114,7 @@ resolve_agent_dir() {
       case "$agent" in
         codex) echo "${HOME}/.codex/skills" ;;
         claude) echo "${HOME}/.claude/skills" ;;
+        zed) echo "${HOME}/.agents/skills" ;;
         *) return 1 ;;
       esac
       ;;
@@ -114,6 +122,7 @@ resolve_agent_dir() {
       case "$agent" in
         codex) echo "${PROJECT_DIR%/}/.codex/skills" ;;
         claude) echo "${PROJECT_DIR%/}/.claude/skills" ;;
+        zed) echo "${PROJECT_DIR%/}/.agents/skills" ;;
         *) return 1 ;;
       esac
       ;;
@@ -124,10 +133,10 @@ resolve_agent_dir() {
 }
 
 case "$AGENT_MODE" in
-  codex|claude|all)
+  codex|claude|zed|all)
     ;;
   *)
-    echo "error: --agent must be codex, claude, or all" >&2
+    echo "error: --agent must be codex, claude, zed, or all" >&2
     exit 1
     ;;
 esac
@@ -139,6 +148,9 @@ case "$INSTALL_SCOPE" in
     fi
     if [[ "$AGENT_MODE" == "claude" || "$AGENT_MODE" == "all" ]]; then
       DESTS+=("$(resolve_agent_dir claude "$INSTALL_SCOPE")")
+    fi
+    if [[ "$AGENT_MODE" == "zed" || "$AGENT_MODE" == "all" ]]; then
+      DESTS+=("$(resolve_agent_dir zed "$INSTALL_SCOPE")")
     fi
     ;;
   dest)

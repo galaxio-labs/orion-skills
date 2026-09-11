@@ -13,6 +13,7 @@ First-class target:
 
 - OpenAI Codex
 - Claude Code
+- Zed
 
 Tested discovery layouts:
 
@@ -20,6 +21,8 @@ Tested discovery layouts:
 - Global: `~/.codex/skills/`
 - Project-local: `.claude/skills/`
 - Global: `~/.claude/skills/`
+- Project-local: `.agents/skills/`
+- Global: `~/.agents/skills/`
 
 Portable with adaptation:
 
@@ -55,16 +58,18 @@ cd orion-skills
 ./install.sh --project /path/to/your-project
 ```
 
-By default this installs into both:
+By default this installs into all three:
 
 - `/path/to/your-project/.codex/skills/orion-skills`
 - `/path/to/your-project/.claude/skills/orion-skills`
+- `/path/to/your-project/.agents/skills/orion-skills`
 
 If you only want one agent:
 
 ```bash
 ./install.sh --project /path/to/your-project --agent codex
 ./install.sh --project /path/to/your-project --agent claude
+./install.sh --project /path/to/your-project --agent zed
 ```
 
 ### Option 2: global install
@@ -77,10 +82,11 @@ cd orion-skills
 ./install.sh --global
 ```
 
-By default this installs into both:
+By default this installs into all three:
 
 - `~/.codex/skills/orion-skills`
 - `~/.claude/skills/orion-skills`
+- `~/.agents/skills/orion-skills`
 
 By default `install.sh` copies the current checkout into the target skills directory:
 
@@ -151,5 +157,5 @@ orion-skills/
 
 - Prefer installing the whole collection when you want routing from `orion-skills` to nested skills.
 - Prefer installing individual nested skills when you want a smaller global footprint.
-- `install.sh` defaults to installing for both Codex and Claude; use `--agent` to narrow that.
+- `install.sh` defaults to installing for Codex, Claude, and Zed; use `--agent` to narrow that.
 - When crate docs conflict with the skill text, `src/` and tests in the target crate remain the source of truth.
