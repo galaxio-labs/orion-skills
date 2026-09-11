@@ -2,11 +2,16 @@
 
 Copy these as 0.8.x-oriented templates. Prefer `prelude::*` for the main path and layered imports when a module needs to make boundaries explicit.
 
+> Examples that use `#[derive(From)]` rely on `derive_more`; add
+> `derive_more = { version = "2", features = ["from"] }` to `[dependencies]`.
+> `to_err()` comes from `conversion::ToStructError` (not `prelude::*`), so import it where needed.
+
 ## Minimal Domain Error
 
 ```rust
 use derive_more::From;
 use orion_error::{
+    conversion::ToStructError,
     prelude::*,
     runtime::OperationContext,
 };
@@ -45,6 +50,7 @@ Reason::StorageFull(payload)
 
 ```rust
 use orion_error::{
+    conversion::ToStructError,
     prelude::*,
     runtime::OperationContext,
 };
@@ -194,20 +200,32 @@ fn service_call(id: &str) -> Result<Entity, StructError<ServiceReason>> {
 
 ## Source Attachment
 
+Prefer the `Result`-level entry point for first entry:
+
+```rust
+use orion_error::prelude::*;
+
+fn persist() -> Result<(), StructError<UnifiedReason>> {
+    do_write().source_err(UnifiedReason::system_error(), "write failed")
+}
+```
+
+When you must attach a source while building a `StructError` directly, use the builder's downstream-callable methods:
+
 ```rust
 use orion_error::prelude::*;
 
 fn persist() -> Result<(), StructError<UnifiedReason>> {
     do_write().map_err(|err| {
-        UnifiedReason::system_error()
-            .to_err()
-            .with_detail("write failed")
-            .with_source(err)
+        StructError::builder(UnifiedReason::system_error())
+            .detail("write failed")
+            .source_std(err)   // raw StdError
+            .finish()
     })
 }
 ```
 
-`with_source(...)` is the recommended path. It auto-routes regular `StdError` sources and lower `StructError<_>` sources. Use `with_std_source(...)`, `with_struct_source(...)`, `source_std(...)`, and `source_struct(...)` only for old code, source-classification tests, or auto-routing diagnostics.
+`source_std(...)` takes a raw `StdError`; `source_struct(...)` takes a lower `StructError<_>`. `with_source(...)` and `builder.source(...)` are not downstream-callable (they carry a `pub(crate)` trait bound), and `with_std_source(...)` / `with_struct_source(...)` are `pub(crate)` — treat those as crate-internal only.
 
 ## Interop With Standard Error
 
