@@ -1,6 +1,6 @@
 ---
 name: orion-error-engineering
-description: "Use when working with the Rust crate orion-error: adopting it in services, defining OrionError enums, choosing UnifiedReason categories, adding StructError context, using ToStructError/SourceErr/ConvErr correctly, leveraging transparent UnifiedReason delegate constructors, integrating report/protocol/interop APIs, or fixing stale 0.6/0.7-era orion-error examples."
+description: "Use when working with the Rust crate orion-error: adopting it in services, defining OrionError enums, choosing UnifiedReason categories, adding StructError context, using ToStructError/SourceErr/ConvErr correctly, leveraging transparent UnifiedReason delegate constructors, integrating report/protocol/interop APIs, wiring operation logging with OperationContext/AutoLogGuard, or fixing stale 0.6/0.7-era orion-error examples."
 ---
 
 # Orion Error Engineering
@@ -11,12 +11,12 @@ Use this skill for source-accurate work with the `orion-error` Rust crate.
 
 1. Locate the crate root. In this workspace it is usually `orion-error/`.
 2. Treat `src/`, `tests/`, and compiling examples as source of truth.
-3. For `0.8.x`, prefer `orion_error::prelude::*` plus small layered imports.
+3. For `0.9.x`, prefer `orion_error::prelude::*` plus small layered imports.
 4. When behavior changes, verify with `cargo test --all-features -- --test-threads=1` from the crate root.
 
 ## Current API Facts
 
-- Package line is `0.8.x`, Rust 2021.
+- Package line is `0.9.x`, Rust 2021.
 - Main runtime carrier: `StructError<R>`.
 - New domain reason enums should usually derive `OrionError` instead of manually assembling `Display`, `ErrorCode`, `ErrorIdentityProvider`, and `DomainReason`.
 - Stable external identity is `ErrorIdentity.code`, not the legacy numeric `ErrorCode`.
@@ -35,8 +35,9 @@ Use this skill for source-accurate work with the `orion-error` Rust crate.
 - `source_err(Reason, detail)` remains the preferred path when `E: UnstructuredSource` (e.g. `std::io::Error`, `serde_json::Error` with `serde_json`, `toml` errors with `toml`, and `anyhow::Error` with `anyhow`).
 - `with_source(err)` and `StructErrorBuilder::source(...)` are declared `pub` but bound on a `pub(crate)` trait, so they are **not callable from downstream crates**. Use the downstream-callable paths instead: `source_err(...)` / `source_raw_err(...)` on `Result`, and `StructErrorBuilder::source_std(...)` / `source_struct(...)`.
 - Legacy `owe(...)`, `owe_*()`, `err_wrap(...)`, `want(...)`, and `with(...)` paths are removed from the current primary API.
+- Operation logging (0.9+): `OperationContext` is pure `Clone` data with **no `Drop`**; `with_auto_log()` returns a non-`Clone` `AutoLogGuard` that writes the outcome log **exactly once on drop**. Attach context to an error as data via `with_context(&guard)`. See [Operation Logging (0.9)](#operation-logging-09).
 
-## Recommended 0.8 Workflow
+## Recommended 0.9 Workflow
 
 1. Define a domain enum with `#[derive(OrionError)]`.
 2. Give business variants stable `#[orion_error(identity = "...")]` identities.
@@ -107,6 +108,7 @@ Unit enum reason modeling is the semantic-convergence phase, not the first API-u
   - `use orion_error::prelude::*;`
   - then add small layered imports such as `runtime::OperationContext`, `reason::UnifiedReason`, `protocol::DefaultExposurePolicy`, or `conversion::{ToStructError, SourceErr, SourceRawErr, ConvErr}`
 - `to_err()` comes from `conversion::ToStructError` and is **not** in `prelude::*`; add `use orion_error::conversion::ToStructError;` wherever you call `.to_err()`.
+- For operation logging, import `runtime::AutoLogGuard` (the type returned by `OperationContext::with_auto_log()`); it is **not** in `prelude::*`.
 - Prefer explicit layered imports when reviewing architecture boundaries.
 - Avoid broad root imports except for the small primary-path names.
 - `dev::prelude::*` is for protocol/schema tests and migration verification, not normal business modules.
@@ -136,12 +138,49 @@ Unit enum reason modeling is the semantic-convergence phase, not the first API-u
   - `render_user_debug()`
   - `render_user_debug_redacted(...)`
 
-## Logging And Features
+## Operation Logging (0.9)
 
-- Default features include `log` and `derive`.
-- Optional features include `tracing`, `serde`, `serde_json`, `anyhow`, and `toml`.
-- `OperationContext` still carries logging helpers.
-- Prefer current context APIs such as `doing(...)`, `with_field(...)`, `with_meta(...)`, and `with_context(...)` in examples and migration advice. Use `record_field(...)` / `record_meta(...)` only when code already holds a mutable context reference.
+As of 0.9, operation logging is split into a **data** role and a **guard** role. This is the sanctioned way to emit lifecycle (`suc!` / `fail!` / `cancel!`) logs.
+
+- `OperationContext` — **pure data**: a `Clone` carrier of fields / path / result with **no `Drop` side effect**.
+- `AutoLogGuard` (`runtime::AutoLogGuard`) — an owned, **non-`Clone`** guard created by `OperationContext::with_auto_log()`; it writes the outcome entry **exactly once**, on drop.
+- `OperationScope<'a>` — a borrowed guard for marking the result (`scope()` / `scoped_success()`), usable on a bare `OperationContext` or through an `AutoLogGuard`.
+
+Reasonable approach:
+
+1. Build the operation as pure data, then arm a guard only where you want lifecycle logging:
+
+   ```rust
+   let ctx = OperationContext::doing("renew").with_field("gateway_id", id);
+   let guard = ctx.with_auto_log();
+   ```
+
+2. For fallible flows, use `scope()` (defaults to **failure**) plus `mark_success()`. An early `?` return skips `mark_success()`, so the failure is logged correctly:
+
+   ```rust
+   let mut guard = OperationContext::doing("renew").with_auto_log();
+   let mut scope = guard.scope(); // default: failure
+   let value = fetch().await?;     // early return -> fail!
+   scope.mark_success();           // success -> suc!
+   ```
+
+   Avoid `scoped_success()` in `?`-heavy code: it defaults to success, so an early return is logged as `suc!`.
+
+3. To attach the operation to an error **as data**, borrow the guard: `err.with_context(&guard)`. This copies data and emits **no** log; the guard stays the single log owner. There is intentionally no by-value `with_context(guard)` (that would defer or repeat the log). Use `guard.into_context()` to disarm and keep only the data.
+
+4. Do not add `error!` / `info!` at every layer; the model is **sparse lifecycle logs plus boundary error projection**.
+
+Migration from 0.8:
+
+- `with_auto_log()` now returns `AutoLogGuard` instead of `OperationContext`. Most call sites are unchanged because `AutoLogGuard` derefs to `OperationContext` (`mark_suc()`, `scoped_success()`, `info(...)`, `record(...)` still work).
+- `OperationContext` no longer has `Drop` / `exit_log`; code that relied on an armed `OperationContext` logging at its own drop must attach `&guard` instead.
+- Only storing or returning `with_auto_log()`'s result **as `OperationContext`** breaks; use `into_context()` there.
+
+Features:
+
+- Default features include `log` and `derive`; optional features include `tracing`, `serde`, `serde_json`, `anyhow`, and `toml`.
+- With the `tracing` feature enabled the entry goes through `tracing` (preferred when both `log` and `tracing` are on).
+- See `references/logging.md` for copyable templates and the crate's `docs/*/src/user/autolog-guard.md` for the full guide.
 
 ## Docs And Site Guidance
 
@@ -150,11 +189,11 @@ Unit enum reason modeling is the semantic-convergence phase, not the first API-u
   - Chinese: `docs/zh/book.toml`, source under `docs/zh/src/`
 - Root `docs/index.html` is the language selector; generated output lives under `site/en/` and `site/zh/`.
 - When writing governance/AI docs, do not claim "error-handling code is 40-60% of development work." The defensible claim is that finding/fixing bugs and avoidable rework are often cited in the 40-60% effort range, while exception/error-handling code itself is a much smaller source-code fraction in field studies.
-- Keep docs concise and distinguish current 0.8 API from ideal architecture or future design notes.
+- Keep docs concise and distinguish current 0.9 API from ideal architecture or future design notes.
 
 ## Stale-Doc Guardrails
 
-- Do not teach `thiserror`-only reason enums as the preferred `0.8` style; prefer `#[derive(OrionError)]`.
+- Do not teach `thiserror`-only reason enums as the preferred `0.9` style; prefer `#[derive(OrionError)]`.
 - Do not present `ErrorPolicy*` or `policy_*` as current public APIs.
 - Do not assume `StructError<R>` implements `std::error::Error` directly.
 - Do not recommend `owe_*()` as the default path for new code.
@@ -169,8 +208,12 @@ Unit enum reason modeling is the semantic-convergence phase, not the first API-u
 - Do not route a `StructError<_>` through legacy `into_as(...)`; use `source_err(...)` when intentionally preserving it as a source under a new reason.
 - Do not treat `ErrorCode` as the primary external identity; use stable identity / `ErrorIdentity.code`.
 - Do not recommend public field-name constants for report/protocol JSON shapes; these are not part of the stable public API.
+- Do not teach `OperationContext` as a `Drop`-based logger; as of 0.9 auto-logging is owned by the non-`Clone` `AutoLogGuard`.
+- Do not reference the removed `OperationContext::exit_log()` / `exit_log` field.
+- Do not recommend attaching an armed `OperationContext` to an error to log at error-drop; attach `&guard` for data only (or use `into_context()` to disarm).
+- Do not recommend `scoped_success()` for `?`-heavy flows; prefer `scope()` + `mark_success()`.
 - If docs disagree with `src/`, tests, or examples in `orion-error`, follow the source and tests.
 
 ## References
 
-Read `references/patterns.md` when you need copyable Rust templates for `0.8.x`.
+Read `references/patterns.md` when you need copyable Rust templates, and `references/logging.md` for the sanctioned 0.9 operation-logging patterns.

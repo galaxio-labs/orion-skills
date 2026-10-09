@@ -1,6 +1,6 @@
 # Orion Error Patterns
 
-Copy these as 0.8.x-oriented templates. Prefer `prelude::*` for the main path and layered imports when a module needs to make boundaries explicit.
+Copy these as 0.9.x-oriented templates. Prefer `prelude::*` for the main path and layered imports when a module needs to make boundaries explicit.
 
 > Examples that use `#[derive(From)]` rely on `derive_more`; add
 > `derive_more = { version = "2", features = ["from"] }` to `[dependencies]`.
@@ -74,6 +74,27 @@ fn validate(id: &str) -> Result<(), AppError> {
 ```
 
 For a single reason value, prefer `reason.to_err()` over `StructError::from(reason)` in new examples.
+
+## Operation Logging
+
+Lifecycle logging is **data + guard**, not a `Drop` on the context. Build pure data, then arm a non-`Clone` guard, and mark the result:
+
+```rust
+use orion_error::runtime::OperationContext;
+
+fn renew(id: &str) -> Result<(), AppError> {
+    let mut guard = OperationContext::doing("renew").with_auto_log();
+    let mut scope = guard.scope(); // default: failure, safe with `?`
+    do_renew(id)?;                 // early return -> fail! on drop
+    scope.mark_success();          // success -> suc! on drop
+    Ok(())
+}
+
+// Attach the operation to an error as data (no extra log):
+let _ = build_error().with_context(&guard);
+```
+
+`with_auto_log()` returns `runtime::AutoLogGuard` (non-`Clone`); it logs `suc!`/`fail!`/`cancel!` exactly once on drop. Attaching via `&guard` copies data only; use `guard.into_context()` to disarm. Avoid `scoped_success()` in `?`-heavy code. See `references/logging.md` for the full set of patterns and 0.8→0.9 migration notes.
 
 ## Converting Foreign Errors Into The Structured System
 
@@ -264,6 +285,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features -- --test-threads=1
 cargo run --example order_case
 cargo run --example logging_example --features log
+cargo run --example autolog_guard --features log
 mdbook build docs/en
 mdbook build docs/zh
 ```
